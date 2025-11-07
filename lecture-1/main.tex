@@ -1,0 +1,628 @@
+\documentclass[11pt]{beamer}
+
+% --- THEME AND APPEARANCE ---
+\usetheme{metropolis}
+\usecolortheme{default}
+\usefonttheme{default} % Use default fonts
+
+% --- PACKAGES ---
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{babel}
+\usepackage{graphicx}
+\usepackage{booktabs} % For nice tables
+% --- BIBLIOGRAPHY (Self-Contained) ---
+% Use biblatex for modern bibliography management
+\usepackage[style=authortitle, backend=biber]{biblatex}
+
+\begin{filecontents*}{\jobname.bib}
+@book{Ball2018,
+  author    = {Thorsten Ball},
+  title     = {Writing An Interpreter In Go},
+  year      = {2018},
+  publisher = {Self-published},
+  isbn      = {3982016118}
+}
+\end{filecontents*}
+
+
+% Tell biblatex to use the .bib file we just created
+\addbibresource{\jobname.bib}
+
+\AtBeginSection{}
+
+% --- CODE LISTING SETUP (using listings) ---
+% This package is standard in TeX distributions and doesn't 
+% require special compiler flags like 'minted'.
+\usepackage{listings}
+\usepackage{xcolor}
+
+% Define colors for code
+\definecolor{codegreen}{rgb}{0,0.6,0}
+\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+\definecolor{codepurple}{rgb}{0.58,0,0.82}
+\definecolor{backcolour}{rgb}{0.97,0.97,0.97}
+\definecolor{keywordblue}{rgb}{0.0, 0.0, 0.9}
+
+% Define a custom Go style for 'listings'
+\lstdefinelanguage{Go}{
+  morekeywords={
+    break,default,func,interface,select,case,defer,go,map,struct,
+    chan,else,goto,package,switch,const,fallthrough,if,range,type,
+    continue,for,import,return,var
+  },
+  sensitive=true,
+  morecomment=[l]{//},  % keep // comments
+  morestring=[b]",      % keep "strings"
+}
+\lstdefinestyle{golang}{
+    language=Go,
+    backgroundcolor=\color{backcolour},   
+    commentstyle=\color{codegreen}\itshape,
+    keywordstyle=\color{keywordblue}\bfseries,
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codepurple},
+    basicstyle=\ttfamily\footnotesize,
+    breakatwhitespace=false,         
+    breaklines=true,                 
+    captionpos=b,                    
+    keepspaces=true,                 
+    numbers=left,                    
+    numbersep=5pt,                  
+    showspaces=false,                
+    showstringspaces=false,
+    showtabs=false,                  
+    tabsize=2,
+    % Keywords specific to the Monkey interpreter project
+    morekeywords={let, fn, return, true, false, if, else}
+}
+\lstset{style=golang} % Set this style as default
+
+
+% --- TITLE PAGE INFORMATION ---
+\title{Writing Your Own Interpreter}
+\subtitle{Lecture 1: The Journey Begins (Lexers \& Parsers)}
+\author{Filip Shramko}
+\date{\today}
+
+
+% --- PRESENTATION BEGINS ---
+\begin{document}
+
+% --- TITLE FRAME ---
+\begin{frame}
+    \titlepage
+\end{frame}
+
+% --- AGENDA FRAME ---
+\begin{frame}
+    \frametitle{Agenda for Today}
+    \tableofcontents % This will be auto-generated from \section
+\end{frame}
+
+\section{Monkey}
+\begin{frame}
+    \frametitle{The Monkey Programming Language}
+    Features:
+    \begin{enumerate}
+        \item C-like syntax
+        \item variable bindings (types)
+        \item integers and boolean
+        \item arithmetic expressions
+        \item built-in functions
+        \item first-class (functions as variables) and higher-order functions (functions as arguments)
+        \item closures (functions inside functions)
+        \item a string data structure
+        \item an array data structure
+        \item a hash data structure
+    \end{enumerate}
+\end{frame}
+
+\begin{frame}[fragile]
+    \frametitle{Example of 'Monkey'}
+    
+    \begin{lstlisting}
+let fibonacci = fn(x) {
+    if (x == 0) {
+        0
+    } else {
+        if (x == 1) {
+            1
+        } else {
+            fibonacci(x - 1) + fibonacci(x - 2);
+        }
+    }
+};
+    \end{lstlisting}
+\end{frame}
+
+\section{Language of Implementation}
+\begin{frame}
+	\frametitle{Language of Implementation}
+	
+	\begin{center}
+		{\Huge \textbf{Go (Golang)}}
+		
+		\vspace{1em}
+		
+		\vspace{1em}
+	\end{center}
+
+	\textbf{Why Go for this project?}
+	\begin{itemize}
+		\item \textbf{Simplicity:} Go has a small, readable syntax. Even if you have never used it.
+		\item \textbf{Standard Library:} We can build the entire interpreter with \underline{zero} external dependencies.
+		\item \textbf{Performance:} It's fast. We get a compiled, single-binary result.
+	\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]
+\begin{lstlisting}
+// example.go
+package main
+
+import "fmt"
+
+func add(a int, b int) int {
+    return a + b
+}
+
+func main() {
+    result := add(3, 5)
+    if result > 5 {
+        fmt.Println("Result is greater than 5!")
+    } else {
+        fmt.Println("Result is 5 or less.")
+    }
+}
+\end{lstlisting}
+    
+\end{frame}
+
+\begin{frame}
+What will we build:
+\begin{itemize}
+    \item the lexer
+    \item the parser
+    \item the Abstract Syntax Tree (AST)
+    \item the internal object system
+    \item the evaluator
+\end{itemize}
+\end{frame}
+
+\begin{frame}
+    Link to the source code of the final product: \url{https://interpreterbook.com/waiig_code_1.3.zip}
+\end{frame}
+
+\section{Tokens}
+\begin{frame}[fragile]
+\frametitle{What is a Lexer?}
+A \textbf{lexer} (or \textbf{lexical analyzer}) is the first stage of an interpreter or compiler.  
+It transforms raw source code into a stream of \textbf{tokens} — meaningful symbols the parser can understand.
+For the code:
+\begin{lstlisting}[language=Go]
+let x = 5 + 5;
+\end{lstlisting}
+
+The lexer produces the following tokens:
+\begin{itemize}
+    \item \texttt{LET}
+    \item \texttt{IDENTIFIER(x)}
+    \item \texttt{EQUAL\_SIGN}
+    \item \texttt{INTEGER(5)}
+    \item \texttt{PLUS\_SIGN}
+    \item \texttt{INTEGER(5)}
+    \item \texttt{SEMICOLON}
+\end{itemize}
+Note: Not whitespace tokens. We have semicolons for that!
+\end{frame}
+
+\begin{frame}
+\frametitle{Practical Note: Token Metadata}
+
+A full-featured lexer often attaches additional information to each token: \textbf{Line number}, \textbf{Column number}, \textbf{Filename}
+
+Instead of a generic message:
+\begin{quote}
+\texttt{error: expected semicolon token}
+\end{quote}
+
+We could show:
+\begin{quote}
+\texttt{error: expected semicolon token. line 42, column 23, program.monkey}
+\end{quote}
+
+We will \textbf{skip} this feature — not because it’s difficult,  
+but because it would add unnecessary complexity to our simple lexer design. 
+
+If you are interested in example implementation, let me know I will prepare one!
+\end{frame}
+
+\begin{frame}[fragile]
+\frametitle{Time to code!}
+Our first program we will try to lex.
+\begin{lstlisting}
+let five = 5;
+let ten = 10;
+
+let add = fn(x, y) {
+    x + y;
+};
+
+let result = add(five, ten);
+\end{lstlisting}
+Before we begin, lets think about the object of interest: Tokens
+\underline{Question}: What tokens we will need? (for this particular example)
+\end{frame}
+
+\begin{frame}[fragile]
+The answer is:
+\begin{lstlisting}
+// token/token.go
+const (
+    ILLEGAL = "ILLEGAL"
+    EOF = "EOF"
+    IDENT = "IDENT" // add, foobar, x, y, ...
+    INT = "INT" // 1343456
+    ASSIGN = "="
+    PLUS = "+"
+    COMMA = ","
+    SEMICOLON = ";"
+    LPAREN = "("
+    RPAREN = ")"
+    LBRACE = "{"
+    RBRACE = "}"
+    FUNCTION = "FUNCTION"
+    LET = "LET"
+)
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]
+Lets define a struct for representing a token:
+\begin{lstlisting}
+// token/token.go
+package token
+
+type TokenType string
+
+type Token struct {
+    Type TokenType // ILLEGAL, EOF, INT
+    Literal string
+}    
+\end{lstlisting}
+\end{frame}
+
+\section{Lexer}
+\begin{frame}[fragile]
+\frametitle{Finally, a Lexer!}
+We’ll initialize the lexer with our source code and then repeatedly call NextToken() on it to go through the source code
+\begin{lstlisting}
+// lexer/lexer.go
+package lexer
+
+type Lexer struct {
+    input string
+    position int // current position in input
+    readPosition int // current reading position in input
+    ch byte // current char under examination
+}
+// Notice the convention for initializing
+func New(input string) *Lexer {
+    l := &Lexer{input: input}
+    return l
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}
+
+Most of the fields in the struct are self-explanatory (I hope).  
+However, two of them — \texttt{position} and \texttt{readPosition} — deserve special attention.
+
+\vspace{1em}
+
+\begin{itemize}
+    \item Both are used to access characters in the input string, e.g.:
+    \[
+        \texttt{l}.\texttt{input[l.readPosition]}
+    \]
+    \item They act like two “pointers” into the input:
+    \begin{itemize}
+        \item \texttt{position} points to the \textbf{current character} (stored in \texttt{ch})
+        \item \texttt{readPosition} points to the \textbf{next character} to be read
+    \end{itemize}
+    \item Having both allows the lexer to \textbf{peek ahead} — to see what comes next without advancing the main reading position.
+\end{itemize}
+\end{frame}
+\begin{frame}[fragile]
+First method of our lexer!
+
+\begin{lstlisting}
+// lexer/lexer.go
+import "monkey/token"
+func (l *Lexer) NextToken() token.Token {
+    var tok token.Token
+    switch l.ch {
+    case '=':
+        tok = newToken(token.ASSIGN, l.ch)
+    case ';':
+        tok = newToken(token.SEMICOLON, l.ch)
+    case '(':
+        tok = newToken(token.LPAREN, l.ch)
+    [...]
+    case 0:
+        tok.Literal = ""
+        tok.Type = token.EOF
+    }
+    l.readChar()
+    return tok
+}
+\end{lstlisting}
+\end{frame}
+\begin{frame}[fragile]
+\begin{lstlisting}
+// lexer/lexer.go
+func (l *Lexer) readChar() {
+    if l.readPosition >= len(l.input) {
+        l.ch = 0
+    } else {
+        l.ch = l.input[l.readPosition]
+    }
+    l.position = l.readPosition
+    l.readPosition += 1
+}
+\end{lstlisting}
+\end{frame}
+
+\section{Lexing Identifiers}
+\begin{frame}[fragile]
+Now lets talk about something more interesting. 
+
+How do you read literals and numbers?
+
+For instance:
+\begin{lstlisting}
+let five = 5;
+let ten = 10;
+let add = fn (x , y) {
+    x + y ;
+};
+let result = add(five, ten) ;
+\end{lstlisting}
+    
+\end{frame}
+\begin{frame}[fragile]
+\begin{lstlisting}
+//lexer/lexer.go
+func (l *Lexer) readIdentifier() string {
+    position := l.position
+    for isLetter(l.ch) { // Go's 'while' loop
+        l.readChar()
+    }
+    return l.input[position:l.position]
+}
+func isLetter(ch byte) bool {
+    return 'a' <= ch && ch <= 'z' || 'A' <= ch && ch <= 'Z' || ch == '_'
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]
+When this is not one of the single byte characters:
+\begin{lstlisting}
+//lexer/lexer.go
+func (l *Lexer) NextToken() token.Token {
+    var tok token.Token
+    switch l.ch {
+// [...]
+    default:
+        if isLetter(l.ch) {
+            tok.Literal = l.readIdentifier()
+            return tok
+        } else {
+            tok = newToken(token.ILLEGAL, l.ch)
+        }   
+    }
+// [...]
+}
+\end{lstlisting}
+Notice that we set only the literal. What about the type?
+\end{frame}
+
+\section{Keywords}
+\begin{frame}[fragile]
+We have to differentiate keywords from identifiers (names). 
+\begin{lstlisting}
+// token/token.go
+var keywords = map[string]TokenType{
+    "fn": FUNCTION,
+    "let": LET,
+}
+func LookupIdent(ident string) TokenType {
+    if tok, ok := keywords[ident]; ok {
+        return tok
+    }
+    return IDENT
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]
+Now we can also detect types of our identifiers.
+\begin{lstlisting}
+// [...]
+    default:
+        if isLetter(l.ch) {
+            tok.Literal = l.readIdentifier()
+            tok.Type = token.LookupIdent(tok.Literal)
+            return tok
+        } else {
+            tok = newToken(token.ILLEGAL, l.ch)
+        }
+    }
+// [...]
+\end{lstlisting}
+\underline{Question}: Are we missing something?
+\end{frame}
+
+\begin{frame}[fragile]
+\underline{YES!} Whitespaces
+\begin{lstlisting}[language=bash]
+filipshramko@Macbook monkey % go test ./lexer
+--- FAIL: TestNextToken (0.00s)
+    lexer_test.go:37: tests[1] - tokentype wrong. expected="IDENT", got="ILLEGAL". token=' '
+FAIL
+FAIL	monkey/lexer	0.164s
+FAIL
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]
+As mentioned earlier, we skip them entirely.
+\begin{lstlisting}
+// lexer/lexer.go
+func (l *Lexer) NextToken() token.Token {
+    var tok token.Token
+    l.skipWhitespace()
+    switch l.ch {
+// [...]
+}
+func (l *Lexer) skipWhitespace() {
+    for l.ch == ' ' || l.ch == '\t' || l.ch == '\n' || l.ch == '\r' {
+        l.readChar()
+    }
+}
+\end{lstlisting}
+\end{frame}
+
+\section{Extending Lexer}
+\begin{frame}[fragile]
+Extending lexer to handle more single character symbols is trivial (I hope).
+\begin{lstlisting}
+let five = 5;
+let ten = 10;
+let add = fn(x, y) {
+    x + y;
+};
+let result = add(five, ten);
+!-/*5;
+5 < 10 > 5;
+\end{lstlisting}
+We just add more token types, and handle them in our switch in lexer's \texttt{NextToken()} function
+\end{frame}
+
+\begin{frame}[fragile]
+How to handle if's and else statements?
+\begin{lstlisting}
+if (5 < 10) {
+    return true;
+} else {
+    return false;
+}
+\end{lstlisting}
+
+Just extend our keywords! Why?
+\begin{lstlisting}
+var keywords = map[string]TokenType{
+    "fn": FUNCTION,
+    "let": LET,
+    "true": TRUE,
+    "false": FALSE,
+    "if": IF,
+    "else": ELSE,
+    "return": RETURN,
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]
+And what about multi-character operators?
+\begin{lstlisting}
+10 == 10;
+10 != 9;
+\end{lstlisting}
+We introduce 'peeking'!
+\begin{lstlisting}
+// lexer/lexer.go
+func (l *Lexer) peekChar() byte {
+    if l.readPosition >= len(l.input) {
+        return 0
+    } else {
+        return l.input[l.readPosition]
+    }
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]
+Notice the difference!
+\begin{lstlisting}
+// lexer/lexer.go
+func (l *Lexer) peekChar() byte {
+    if l.readPosition >= len(l.input) {
+        return 0
+    } else {
+        return l.input[l.readPosition]
+    }
+}
+\end{lstlisting}
+\begin{lstlisting}
+// lexer/lexer.go
+func (l *Lexer) readChar() {
+    if l.readPosition >= len(l.input) {
+        l.ch = 0
+    } else {
+        l.ch = l.input[l.readPosition]
+    }
+    l.position = l.readPosition
+    l.readPosition += 1
+}
+\end{lstlisting}
+    
+\end{frame}
+
+\begin{frame}[fragile]
+Peeking allows us to read \underline{double}-character operators. Try to guess how \underline{triple}-character operators (\texttt{===}) will be implemented.
+\begin{lstlisting}
+// lexer/lexer.go
+func (l *Lexer) NextToken() token.Token {
+// [...]
+    switch l.ch {
+    case '=':
+        if l.peekChar() == '=' {
+            ch := l.ch
+            l.readChar()
+            tok = token.Token{Type: token.EQ, Literal: string(ch) + string(l.ch)}
+        } else {
+            tok = newToken(token.ASSIGN, l.ch)
+        }
+// [...]
+}
+\end{lstlisting}
+\end{frame}
+
+
+% --- FINAL FRAME ---
+\begin{frame}
+    \frametitle{Questions} % Empty frametitle
+    \begin{center}
+        \Huge
+        Questions?
+    \end{center}
+\end{frame}
+
+
+
+% This creates a .bib file on-the-fly, making the .tex file fully self-contained
+
+\begin{frame}
+\nocite{*}
+\printbibliography
+
+\end{frame}
+
+
+
+
+\end{document}
