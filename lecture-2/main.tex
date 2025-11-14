@@ -1,0 +1,810 @@
+\documentclass[11pt]{beamer}
+
+% --- THEME AND APPEARANCE ---
+\usetheme{metropolis}
+\usecolortheme{default}
+\usefonttheme{default}
+
+% --- PACKAGES ---
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{babel}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage[style=authortitle, backend=biber]{biblatex}
+
+\begin{filecontents*}{\jobname.bib}
+@book{Ball2018,
+  author    = {Thorsten Ball},
+  title     = {Writing An Interpreter In Go},
+  year      = {2018},
+  publisher = {Self-published},
+  isbn      = {3982016118}
+}
+\end{filecontents*}
+
+\addbibresource{\jobname.bib}
+\AtBeginSection{}
+
+% --- CODE LISTING SETUP ---
+\usepackage{listings}
+\usepackage{xcolor}
+
+\definecolor{codegreen}{rgb}{0,0.6,0}
+\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+\definecolor{codepurple}{rgb}{0.58,0,0.82}
+\definecolor{backcolour}{rgb}{0.97,0.97,0.97}
+\definecolor{keywordblue}{rgb}{0.0, 0.0, 0.9}
+
+\lstdefinelanguage{Go}{
+  morekeywords={
+    break,default,func,interface,select,case,defer,go,map,struct,
+    chan,else,goto,package,switch,const,fallthrough,if,range,type,
+    continue,for,import,return,var
+  },
+  sensitive=true,
+  morecomment=[l]{//},
+  morestring=[b]"
+}
+
+\lstdefinestyle{golang}{
+  language=Go,
+  backgroundcolor=\color{backcolour},   
+  commentstyle=\color{codegreen}\itshape,
+  keywordstyle=\color{keywordblue}\bfseries,
+  numberstyle=\tiny\color{codegray},
+  stringstyle=\color{codepurple},
+  basicstyle=\ttfamily\footnotesize,
+  breaklines=true,
+  captionpos=b,
+  keepspaces=true,
+  numbers=left,
+  numbersep=5pt,
+  showstringspaces=false,
+  tabsize=2,
+  morekeywords={let, fn, return, true, false, if, else}
+}
+\lstset{style=golang}
+
+% --- TITLE ---
+\title{Writing Your Own Interpreter}
+\subtitle{Lecture 2: Parsing and the Abstract Syntax Tree (AST)}
+\author{Filip Shramko}
+\date{\today}
+
+\begin{document}
+
+% --- TITLE PAGE ---
+\begin{frame}
+  \titlepage
+\end{frame}
+
+% --- AGENDA ---
+\begin{frame}
+  \frametitle{Agenda for Today}
+  \tableofcontents
+\end{frame}
+
+\section{From Lexing to Parsing}
+
+\begin{frame}
+\frametitle{What is a Parser?}
+A \textbf{parser} takes the stream of tokens produced by the lexer  
+and turns them into a structured representation — the \textbf{Abstract Syntax Tree (AST)}.
+
+\begin{itemize}
+  \item The AST represents the hierarchical structure of our program.
+  \item It is the foundation for evaluation or compilation.
+  \item Parsing = “understanding” how tokens relate to each other.
+\end{itemize}
+
+\begin{center}
+\texttt{Tokens → AST → Evaluation}
+\end{center}
+\end{frame}
+
+\begin{frame}[fragile]
+\frametitle{Example: Tokens vs AST}
+
+For the input:
+\begin{lstlisting}
+let x = 5 + 10;
+\end{lstlisting}
+
+Lexer output:
+\begin{verbatim}
+LET IDENT(x) ASSIGN INT(5) PLUS INT(10) SEMICOLON
+\end{verbatim}
+
+AST output (simplified):
+\begin{verbatim}
+LetStatement
+ ├── Name: x
+ └── Value: InfixExpression
+      ├── Left: IntegerLiteral(5)
+      ├── Operator: +
+      └── Right: IntegerLiteral(10)
+\end{verbatim}
+\end{frame}
+
+\section{Abstract Syntax Tree}
+
+\begin{frame}
+\frametitle{AST in Practice}
+The AST is a tree structure that mirrors program logic, not syntax.
+\begin{itemize}
+  \item Each \textbf{node} represents a construct (statement, expression, literal...).
+  \item The parser builds it recursively from tokens.
+  \item Later stages (interpreter or compiler) walk this tree.
+\end{itemize}
+
+\begin{center}
+\texttt{Code → Tokens → AST → Evaluation}
+\end{center}
+\end{frame}
+
+\begin{frame}[fragile]
+\frametitle{Node vs Statement vs Expression}
+\begin{itemize}
+  \item \textbf{Node} — the most general interface in the AST.  
+  Every element in the syntax tree implements it and must return its token literal.
+
+  \item \textbf{Statement} — a Node that performs an \underline{\textit{action}}.  
+  It does \underline{not} produce a value (e.g. \texttt{let x = 5;} or \texttt{return y;}).
+
+  \item \textbf{Expression} — a Node that \underline{\textit{produces a value}}.  
+  It can appear anywhere a value is expected (e.g. \texttt{5 + 10}, \texttt{add(1, 2)}).
+\end{itemize}
+
+\begin{block}{Example}
+\begin{lstlisting}
+let result = 5 + 10;
+\end{lstlisting}
+\begin{itemize}
+  \item \texttt{LetStatement} → Statement  
+  \item \texttt{InfixExpression(5 + 10)} → Expression  
+  \item Both implement \texttt{Node}.
+\end{itemize}
+\end{block}
+\end{frame}
+
+
+\begin{frame}[fragile]
+\frametitle{Example AST Node Definition}
+\begin{lstlisting}
+// ast/ast.go
+package ast
+
+type Node interface {
+    TokenLiteral() string
+}
+
+type Statement interface {
+    Node // Go style of inheritance
+    statementNode() // to differentiate from others
+}
+
+type Expression interface {
+    Node 
+    expressionNode()
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]
+\frametitle{The \texttt{Program} Node}
+
+\begin{itemize}
+  \item The \textbf{root} of every Abstract Syntax Tree (AST) our parser produces.
+  \item Every valid Monkey program is a \textbf{sequence of statements}.
+\end{itemize}
+
+\begin{lstlisting}
+// ast/ast.go
+type Program struct {
+    Statements []Statement
+}
+
+func (p *Program) TokenLiteral() string {
+    if len(p.Statements) > 0 {
+        return p.Statements[0].TokenLiteral()
+    } else {
+        return ""
+    }
+}
+\end{lstlisting}
+\end{frame}
+
+
+\section{Parser Structure}
+
+\begin{frame}[fragile]
+\frametitle{The Parser Struct}
+The parser consumes tokens and constructs the AST.
+\begin{lstlisting}
+// parser/parser.go
+package parser
+
+import (
+    "monkey/ast"
+    "monkey/lexer"
+    "monkey/token"
+)
+
+type Parser struct {
+    l *lexer.Lexer
+    curToken token.Token
+    peekToken token.Token
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]
+\frametitle{Parser Initialization}
+\begin{lstlisting}
+func New(l *lexer.Lexer) *Parser {
+    p := &Parser{l: l}
+    // Read two tokens, so curToken and peekToken are both set
+    p.nextToken()
+    p.nextToken()
+    return p
+}
+
+func (p *Parser) nextToken() {
+    p.curToken = p.peekToken
+    p.peekToken = p.l.NextToken()
+}
+\end{lstlisting}
+\end{frame}
+
+\section{Parsing Statements}
+
+\begin{frame}[fragile]
+\frametitle{Parsing a Program}
+\begin{lstlisting}
+// parser/parser.go
+func (p *Parser) ParseProgram() *ast.Program {
+    program := &ast.Program{}
+    program.Statements = []ast.Statement{}
+
+    for p.curToken.Type != token.EOF {
+        stmt := p.parseStatement()
+        if stmt != nil {
+            program.Statements = append(program.Statements, stmt)
+        }
+        p.nextToken()
+    }
+    return program
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]
+\frametitle{Our first statement!}
+
+\begin{itemize}
+  \item The \texttt{LetStatement} represents a variable binding, such as \texttt{let x = 5;}
+  \item It has:
+    \begin{itemize}
+      \item \texttt{Name} — holds the identifier being bound.
+      \item \texttt{Value} — holds the expression producing the assigned value.
+    \end{itemize}
+\end{itemize}
+\begin{figure}
+    \centering
+    \includegraphics[width=0.5\linewidth]{image.png}
+\end{figure}
+\end{frame}
+\begin{frame}[fragile]
+\begin{lstlisting}
+// ast/ast.go
+import "monkey/token"
+type LetStatement struct {
+    Token token.Token // the token.LET token
+    Name  *Identifier
+    Value Expression
+}
+func (ls *LetStatement) statementNode() {}
+func (ls *LetStatement) TokenLiteral() string { return ls.Token.Literal }
+
+type Identifier struct {
+    Token token.Token // the token.IDENT token
+    Value string
+}
+func (i *Identifier) expressionNode() {}
+func (i *Identifier) TokenLiteral() string { return i.Token.Literal }
+\end{lstlisting}
+\end{frame}
+
+
+\begin{frame}[fragile]
+\frametitle{Parsing Let Statements}
+Our main parsing function. Notice the similarity with $Lexer.NextToken()$
+\begin{lstlisting}
+func (p *Parser) parseStatement() ast.Statement {
+    switch p.curToken.Type {
+    case token.LET:
+        return p.parseLetStatement()
+// [...]
+    default:
+        return p.parseExpressionStatement()
+    }
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]
+\begin{lstlisting}
+
+func (p *Parser) parseLetStatement() *ast.LetStatement
+    stmt := &ast.LetStatement{Token: p.curToken}
+
+    if !p.expectPeek(token.IDENT) {
+        return nil
+    }
+
+    stmt.Name = &ast.Identifier{Token: p.curToken, Value: p.curToken.Literal}
+
+    if !p.expectPeek(token.ASSIGN) {
+        return nil
+    }
+
+    // TODO: Skip expressions for now
+    for !p.curTokenIs(token.SEMICOLON) {
+        p.nextToken()
+    }
+    return stmt
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]
+\frametitle{\texttt{ExpressionStatement}}
+
+\begin{itemize}
+  \item The \texttt{ExpressionStatement} represents a standalone expression used as a statement.
+  \item Example:
+  \begin{itemize}
+    \item \texttt{let x = 5;} — a \texttt{LetStatement}.
+    \item \texttt{x + 10;} — an \texttt{ExpressionStatement}.
+  \end{itemize}
+  \item Common in scripting languages, allowing expressions to appear as complete lines of code.
+\end{itemize}
+
+\begin{lstlisting}
+// ast/ast.go
+type ExpressionStatement struct {
+    Token      token.Token // the first token of the expression
+    Expression Expression
+}
+
+func (es *ExpressionStatement) statementNode() {}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]
+\frametitle{\texttt{parseExpressionStatement} Method}
+
+\begin{lstlisting}
+// parser/parser.go
+func (p *Parser) parseExpressionStatement() *ast.ExpressionStatement {
+    stmt := &ast.ExpressionStatement{Token: p.curToken}
+    stmt.Expression = p.parseExpression(LOWEST)
+
+    // optional semicolon ';'
+    if p.peekTokenIs(token.SEMICOLON) {
+        p.nextToken()
+    }
+
+    return stmt
+}
+\end{lstlisting}
+\end{frame}
+
+
+
+\section{Parsing Expressions (Pratt Parser)}
+
+\begin{frame}
+\frametitle{Pratt Parsing}
+How do we parse expressions?
+
+A \textbf{Pratt parser} is a simple yet powerful way to parse expressions with operator precedence.
+
+\begin{itemize}
+  \item Each operator and expression type has a precedence.
+  \item The parser decides whether to “continue” parsing based on precedence.
+\end{itemize}
+\end{frame}
+\begin{frame}[fragile]
+A main idea is the association of parsing functions (which Pratt calls “semantic code”) with token types. Whenever this token type is encountered, the parsing functions are called to parse the appropriate expression and return an AST node that represents it.
+\begin{itemize}
+    
+  \item It uses two function maps:
+  \begin{itemize}
+    \item \texttt{prefixParseFns} for expressions like \texttt{-5}
+    \item \texttt{infixParseFns} for expressions like \texttt{a + b}
+  \end{itemize}
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]
+\frametitle{Example: Prefix and Infix Functions}
+\begin{lstlisting}
+type (
+    prefixParseFn func() ast.Expression
+    infixParseFn  func(ast.Expression) ast.Expression
+)
+
+func (p *Parser) registerPrefix(tokenType token.TokenType, fn prefixParseFn) {
+    p.prefixParseFns[tokenType] = fn
+}
+
+func (p *Parser) registerInfix(tokenType token.TokenType, fn infixParseFn) {
+    p.infixParseFns[tokenType] = fn
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]
+\frametitle{Parsing Example}
+\begin{lstlisting}
+5 + 5 * 10
+\end{lstlisting}
+
+Parsed AST:
+\begin{verbatim}
+InfixExpression(+)
+ ├── Left: IntegerLiteral(5)
+ └── Right: InfixExpression(*)
+       ├── Left: IntegerLiteral(5)
+       └── Right: IntegerLiteral(10)
+\end{verbatim}
+\end{frame}
+
+\begin{frame}[fragile]
+\frametitle{Operator Precedence Levels}
+
+\begin{lstlisting}
+// parser/parser.go
+const (
+    _ int = iota    // (0)
+    LOWEST          // (1)
+    EQUALS          // == (2)
+    LESSGREATER     // > or < (3)
+    SUM             // + (...)
+    PRODUCT         // *
+    PREFIX          // -X or !X
+    CALL            // myFunction(X)
+)
+\end{lstlisting}
+
+\begin{itemize}
+  \item Example:
+    \begin{itemize}
+      \item \texttt{1 + 2 * 3} → multiplication (\texttt{PRODUCT}) binds tighter than addition (\texttt{SUM}).
+    \end{itemize}
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]
+\frametitle{\texttt{parseExpression} Function}
+In \texttt{parseExpressionStatement}, we start parsing with the lowest precedence because no operators have been encountered yet.
+
+\begin{lstlisting}
+// parser/parser.go
+func (p *Parser) parseExpression(precedence int) ast.Expression {
+    prefix := p.prefixParseFns[p.curToken.Type]
+    if prefix == nil {
+        return nil
+    }
+    leftExp := prefix()
+    return leftExp
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]
+\frametitle{\texttt{IntegerLiteral} Node}
+The \texttt{IntegerLiteral} node represents integer values in the AST.
+\begin{lstlisting}
+// ast/ast.go
+type IntegerLiteral struct {
+    Token token.Token
+    Value int64
+}
+
+func (il *IntegerLiteral) expressionNode() {}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]
+\frametitle{\texttt{parseIntegerLiteral} Function}
+
+\begin{lstlisting}
+// parser/parser.go
+func (p *Parser) parseIntegerLiteral() ast.Expression {
+    lit := &ast.IntegerLiteral{Token: p.curToken}
+    value, err := strconv.ParseInt(p.curToken.Literal, 0, 64)
+    if err != nil {
+        msg := fmt.Sprintf("could not parse %q as integer", p.curToken.Literal)
+        p.errors = append(p.errors, msg)
+        return nil
+    }
+    lit.Value = value
+    return lit
+}
+\end{lstlisting}
+\end{frame}
+
+
+\begin{frame}[fragile]
+\frametitle{Parsing Identifiers}
+
+\begin{lstlisting}
+// parser/parser.go
+func (p *Parser) parseIdentifier() ast.Expression {
+    return &ast.Identifier{Token: p.curToken, Value: p.curToken.Literal}
+}
+
+func New(l *lexer.Lexer) *Parser {
+    // [...]
+    p.prefixParseFns = make(map[token.TokenType]prefixParseFn)
+    p.registerPrefix(token.IDENT, p.parseIdentifier)
+    p.registerPrefix(token.INT, p.parseIntegerLiteral)
+    // [...]
+}
+
+
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]
+\frametitle{Parsing Prefix Expressions}
+We register a prefix parse function for each prefix operator in the parser constructor.  We call \texttt{parseExpression} with \texttt{PREFIX} precedence to parse the right-hand side.
+
+\begin{lstlisting}
+// parser/parser.go
+func New(l *lexer.Lexer) *Parser {
+    // [...]
+    p.registerPrefix(token.BANG, p.parsePrefixExpression)
+    p.registerPrefix(token.MINUS, p.parsePrefixExpression)
+    // [...]
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]
+\begin{lstlisting}
+func (p *Parser) parsePrefixExpression() ast.Expression {
+    expression := &ast.PrefixExpression{
+        Token:    p.curToken,
+        Operator: p.curToken.Literal,
+    }
+    p.nextToken()
+    expression.Right = p.parseExpression(PREFIX)
+    return expression
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]
+\frametitle{\texttt{InfixExpression} Node}
+Finally we can work on infix nodes
+\begin{lstlisting}
+// ast/ast.go
+type InfixExpression struct {
+    Token    token.Token // The operator token, e.g. +
+    Left     Expression
+    Operator string
+    Right    Expression
+}
+
+func (oe *InfixExpression) expressionNode() {}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]
+\frametitle{Parsing Infix Expressions}
+\begin{lstlisting}
+// parser/parser.go
+func (p *Parser) parseInfixExpression(left ast.Expression) ast.Expression {
+    expression := &ast.InfixExpression{
+        Token:    p.curToken,
+        Operator: p.curToken.Literal,
+        Left:     left,
+    }
+    precedence := p.curPrecedence()
+    p.nextToken()
+    expression.Right = p.parseExpression(precedence)
+    return expression
+}
+\end{lstlisting}
+\end{frame}
+\begin{frame}[fragile]
+\frametitle{Full \texttt{parseExpression} Function with Infix Handling}
+
+
+\begin{lstlisting}
+// parser/parser.go
+func (p *Parser) parseExpression(precedence int) ast.Expression {
+    prefix := p.prefixParseFns[p.curToken.Type]
+    if prefix == nil {
+        return nil // or return error
+    }
+    leftExp := prefix()
+    for !p.peekTokenIs(token.SEMICOLON) && 
+                precedence < p.peekPrecedence() {
+        infix := p.infixParseFns[p.peekToken.Type]
+        if infix == nil {
+            return leftExp
+        }
+        p.nextToken()
+        leftExp = infix(leftExp)
+    }
+    return leftExp
+}
+\end{lstlisting}
+\end{frame}
+
+\section{Extending Parser}
+
+\begin{frame}[fragile]
+\frametitle{Parsing Grouped Expressions}
+
+\begin{itemize}
+  \item Handles expressions enclosed in parentheses, e.g., \texttt{(5 + 10)}.
+  \item Steps:
+    \begin{enumerate}
+      \item Advance to the next token after \texttt{(}.
+      \item Parse the inner expression with the lowest precedence.
+      \item Ensure the expression is closed with a right parenthesis using \texttt{expectPeek}.
+      \item Return the parsed expression.
+    \end{enumerate}
+\end{itemize}
+
+\begin{lstlisting}
+// parser/parser.go
+func (p *Parser) parseGroupedExpression() ast.Expression {
+    p.nextToken()
+    exp := p.parseExpression(LOWEST)
+    if !p.expectPeek(token.RPAREN) {
+        return nil
+    }
+    return exp
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]
+\frametitle{\texttt{IfExpression} Node}
+
+\begin{lstlisting}
+// ast/ast.go
+type IfExpression struct {
+    Token       token.Token // The 'if' token
+    Condition   Expression
+    Consequence *BlockStatement
+    Alternative *BlockStatement
+}
+
+func (ie *IfExpression) expressionNode() {}
+// [...]
+type BlockStatement struct {
+    Token token.Token // the { token
+    Statements []Statement
+}
+func (bs *BlockStatement) statementNode() {}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]
+\frametitle{\texttt{parseIfExpression} Function}
+
+\begin{lstlisting}
+// parser/parser.go
+func (p *Parser) parseIfExpression() ast.Expression {
+    expression := &ast.IfExpression{Token: p.curToken}
+    if !p.expectPeek(token.LPAREN) {
+        return nil
+    }
+    p.nextToken()
+    expression.Condition = p.parseExpression(LOWEST)
+    if !p.expectPeek(token.RPAREN) {
+        return nil
+    }
+    if !p.expectPeek(token.LBRACE) {
+        return nil
+    }
+    expression.Consequence = p.parseBlockStatement()
+    return expression
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]
+\frametitle{\texttt{parseBlockStatement} Function}
+
+
+\begin{lstlisting}
+// parser/parser.go
+func (p *Parser) parseBlockStatement() *ast.BlockStatement {
+    block := &ast.BlockStatement{Token: p.curToken}
+    block.Statements = []ast.Statement{}
+    p.nextToken()
+    for !p.curTokenIs(token.RBRACE) && !p.curTokenIs(token.EOF) {
+        stmt := p.parseStatement()
+        if stmt != nil {
+            block.Statements = append(block.Statements, stmt)
+        }
+        p.nextToken()
+    }
+    return block
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]
+\frametitle{Parsing \texttt{if-else} Expressions}
+
+
+\begin{lstlisting}
+// parser/parser.go
+func (p *Parser) parseIfExpression() ast.Expression {
+// [...]
+    expression.Consequence = p.parseBlockStatement()
+    if p.peekTokenIs(token.ELSE) {
+        p.nextToken()
+        if !p.expectPeek(token.LBRACE) {
+            return nil
+        }
+        expression.Alternative=p.parseBlockStatement()
+    }
+    return expression
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}
+\frametitle{Topics Skipped Compared to the Book}
+
+Some topics from the book were intentionally skipped for brevity:
+
+\begin{itemize}
+  \item \textbf{String Methods for Nodes} — methods that produce string representations of AST nodes.
+  \item \textbf{Parser Tests} — (obviously).
+  \item \textbf{Function Parsing} — parsing \texttt{fn} literals and function calls.
+\end{itemize}
+
+These topics can be explored deeper in the book if needed.
+\end{frame}
+
+
+
+\section{Summary}
+
+\begin{frame}
+\frametitle{Summary}
+\begin{itemize}
+  \item The parser consumes tokens from the lexer and produces a structured AST.
+  \item We defined core AST nodes: \texttt{Program}, \texttt{LetStatement}, \texttt{ExpressionStatement}, \texttt{IntegerLiteral}, \texttt{Identifier}, \texttt{PrefixExpression}, \texttt{InfixExpression}, and \texttt{IfExpression}.
+  \item Introduced the Pratt parsing technique to handle operator precedence for expressions.
+  \item Covered parsing of statements, expressions, grouped expressions, prefix and infix expressions, and \texttt{if-else} blocks.
+  \item The AST now represents the hierarchical structure of the program, ready for evaluation or interpretation.
+\end{itemize}
+\end{frame}
+
+
+\begin{frame}
+  \frametitle{Questions}
+  \begin{center}
+    \Huge Questions?
+  \end{center}
+\end{frame}
+
+\begin{frame}
+\nocite{*}
+\printbibliography
+\end{frame}
+
+\end{document}
